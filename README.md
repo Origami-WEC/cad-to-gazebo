@@ -143,10 +143,9 @@ python -m pytest        # runs tests/ without FreeCAD and without maritime_ws
 ruff check .            # lint (same rules the CI enforces)
 ```
 
-The suite never imports FreeCAD. It injects minimal stand-ins for the
-`ws_root` module and the `mooring` helper that live in the parent workspace, so
-the pure units (`material_props`, `export_manifest`, `config_sync`) run in
-isolation. See `tests/conftest.py`.
+The suite never imports FreeCAD and never imports `maritime_ws`: the package
+has no dependency on the parent workspace. The pure units (`material_props`,
+`export_manifest`, `config_sync`) run in isolation. See `tests/conftest.py`.
 
 ## How it is consumed by `maritime_ws`
 
@@ -157,9 +156,11 @@ modules are imported as a package:
 from cad import cad_assembly, config_sync, export_manifest, material_props
 ```
 
-The parent workspace provides the `ws_root` module (`workspace_root()`), which
-points at the `maritime_ws` root where `config/` and `meshes/` live. When the
-package runs standalone, `tests/conftest.py` supplies a stub for it.
+The **workspace** (`ws`, the directory that holds `config/` and `meshes/`) and
+the standard gravity (`gravity_m_s2`, needed only by the mooring-derived
+quantities) are explicit arguments: this package never discovers them on its own
+and never imports the parent workspace. The module CLIs default `--ws` to the
+current directory.
 
 ## STEP → IR bridge (`cad.step_to_ir`) — why it lives here
 

@@ -20,13 +20,13 @@ Geometria demo (metri) -- topologia RM3
 Uso: python3 create_demo_model.py [--force]
 """
 
+import argparse
 import datetime
 import json
 import os
 import sys
 
 import trimesh
-from ws_root import workspace_root
 
 try:
     from cad import ir_schema
@@ -34,8 +34,6 @@ except ImportError:  # standalone run from the repo root (no parent workspace)
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
     from cad import ir_schema
 
-WS_DIR = workspace_root()
-MANIFEST = os.path.join(WS_DIR, "config", "cad_manifest.json")
 
 HULL_RADIUS = 0.70
 HULL_HEIGHT = 3.60
@@ -88,8 +86,12 @@ def _solid_entry(name, label, mesh, density, com=None, material=None):
     }
 
 
-def create_demo_model(force=False):
-    if os.path.exists(MANIFEST) and not force:
+def create_demo_model(ws, force=False, gravity_m_s2=None):
+    if not ws:
+        raise ValueError("ws (workspace del veicolo) e' obbligatorio")
+    ws = os.path.abspath(ws)
+    manifest_path = os.path.join(ws, "config", "cad_manifest.json")
+    if os.path.exists(manifest_path) and not force:
         print("[demo] config/cad_manifest.json gia' presente: nessun modello demo generato.")
         return 0
 
@@ -100,7 +102,7 @@ def create_demo_model(force=False):
                                       sections=48)
     shaft.apply_translation([0.0, 0.0, SHAFT_Z_CENTER])
 
-    vis_dir = os.path.join(WS_DIR, "meshes", "visual")
+    vis_dir = os.path.join(ws, "meshes", "visual")
     os.makedirs(vis_dir, exist_ok=True)
     _write(os.path.join(vis_dir, "hull__shell.stl"), hull)
     _write(os.path.join(vis_dir, "pto_shaft__mass.stl"), shaft)
@@ -164,7 +166,7 @@ def create_demo_model(force=False):
         "skipped_joints": [],
     }
     try:
-        ir_schema.validate(manifest, source=MANIFEST)
+        ir_schema.validate(manifest, source=manifest_path)
     except ir_schema.IRSchemaError as exc:
         print("[demo] ERRORE: manifest demo non conforme allo schema IR v1:",
               file=sys.stderr)
@@ -172,13 +174,14 @@ def create_demo_model(force=False):
             print("  - " + msg, file=sys.stderr)
         return 1
 
-    os.makedirs(os.path.dirname(MANIFEST), exist_ok=True)
-    with open(MANIFEST, "w") as fh:
+    os.makedirs(os.path.dirname(manifest_path), exist_ok=True)
+    with open(manifest_path, "w") as fh:
         json.dump(manifest, fh, indent=2)
 
     try:
         from cad import config_sync
-        report = config_sync.sync_from_manifest(manifest, ws=WS_DIR)
+        report = config_sync.sync_from_manifest(
+            manifest, ws=ws, gravity_m_s2=gravity_m_s2)
         report.log()
     except Exception as exc:
         print("[ATTENZIONE] config_sync non riuscito: {}".format(exc))
@@ -192,5 +195,12 @@ def create_demo_model(force=False):
 
 
 if __name__ == "__main__":
-    force = "--force" in sys.argv
-    sys.exit(create_demo_model(force=force))
+    parser = argparse.ArgumentParser(description="Modello demo WEC in un workspace")
+    parser.add_argument("--ws", default=os.getcwd(),
+                        help="root del workspace (default: cwd)")
+    parser.add_argument("--force", action="store_true")
+    parser.add_argument("--gravity", type=float, default=None,
+                        help="g [m/s^2] per le grandezze dell'ormeggio")
+    args = parser.parse_args()
+    sys.exit(create_demo_model(ws=args.ws, force=args.force,
+                               gravity_m_s2=args.gravity))
