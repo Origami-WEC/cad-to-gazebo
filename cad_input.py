@@ -36,7 +36,6 @@ if __package__ in (None, ""):
         sys.path.insert(0, _src)
 
 from cad import export_manifest as em
-from ws_root import workspace_root
 
 FREECAD = "freecad"
 STEP = "step"
@@ -152,11 +151,19 @@ def _convert_step(ws: str, cad: str, contract: Optional[str], force: bool) -> in
     return 0
 
 
-def ingest(cad: Optional[str], ws: Optional[str] = None,
+def ingest(cad: Optional[str], ws: str,
            contract: Optional[str] = None, force: bool = False,
-           write_mooring_derived: bool = False) -> int:
-    """Porta il CAD (o il demo) al manifest v1 e allinea la configurazione."""
-    ws = os.path.abspath(ws or workspace_root())
+           write_mooring_derived: bool = False,
+           gravity_m_s2: Optional[float] = None) -> int:
+    """Porta il CAD (o il demo) al manifest v1 e allinea la configurazione.
+
+    ``ws`` e' il workspace del veicolo ed e' obbligatorio: questa libreria non
+    cerca radici per conto suo. ``gravity_m_s2`` e' richiesto se il workspace
+    ha un ``config/mooring.json`` (grandezze derivate dall'ormeggio).
+    """
+    if not ws:
+        raise ValueError("ws (workspace del veicolo) e' obbligatorio")
+    ws = os.path.abspath(ws)
     try:
         cad = discover(ws, cad)
     except CadInputError as exc:
@@ -166,7 +173,8 @@ def ingest(cad: Optional[str], ws: Optional[str] = None,
     if cad is None:
         em._log("nessun CAD in cad/: modello demo")
         return em.export_manifest(ws=ws, cad_file=None, force=force,
-                                  write_mooring_derived=write_mooring_derived)
+                                  write_mooring_derived=write_mooring_derived,
+                                  gravity_m_s2=gravity_m_s2)
 
     try:
         kind = sniff_kind(cad)
@@ -177,7 +185,8 @@ def ingest(cad: Optional[str], ws: Optional[str] = None,
 
     if kind == FREECAD:
         return em.export_manifest(ws=ws, cad_file=cad, force=force,
-                                  write_mooring_derived=write_mooring_derived)
+                                  write_mooring_derived=write_mooring_derived,
+                                  gravity_m_s2=gravity_m_s2)
 
     contract = contract or os.environ.get(CONTRACT_ENV) or None
     if contract is not None and not os.path.isfile(contract):
@@ -189,7 +198,8 @@ def ingest(cad: Optional[str], ws: Optional[str] = None,
     if not em.validate_manifest(_step_manifest_path(ws)):
         em._log("config non allineati: il manifest non supera il validatore IR")
         return 1
-    if not em.sync_configs(ws, write_mooring_derived=write_mooring_derived):
+    if not em.sync_configs(ws, write_mooring_derived=write_mooring_derived,
+                           gravity_m_s2=gravity_m_s2):
         return 1
     em._log("configurazione allineata a {}".format(em.MANIFEST_REL))
     return 0
@@ -198,7 +208,10 @@ def ingest(cad: Optional[str], ws: Optional[str] = None,
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Ingresso unico CAD: FreeCAD .FCStd o STEP .step/.stp")
-    parser.add_argument("--ws", default=None, help="root del workspace")
+    parser.add_argument("--ws", default=os.getcwd(),
+                        help="root del workspace (default: cwd)")
+    parser.add_argument("--gravity", type=float, default=None,
+                        help="g [m/s^2] per le grandezze dell'ormeggio")
     parser.add_argument("--cad", default=None,
                         help="file CAD (default: MARITIME_CAD, poi unico file in cad/)")
     parser.add_argument("--contract", default=None,
@@ -209,7 +222,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="riscrive mooring.break_tension_n dall'euristica")
     args = parser.parse_args(argv)
     return ingest(args.cad, ws=args.ws, contract=args.contract, force=args.force,
-                  write_mooring_derived=args.write_mooring_derived)
+                  write_mooring_derived=args.write_mooring_derived,
+                  gravity_m_s2=args.gravity)
 
 
 if __name__ == "__main__":

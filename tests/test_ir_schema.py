@@ -12,7 +12,6 @@ import importlib.util
 import json
 import subprocess
 import sys
-import types
 from pathlib import Path
 
 import pytest
@@ -366,15 +365,14 @@ def test_exporter_validates_before_writing():
 
 def test_demo_generator_end_to_end(tmp_path, monkeypatch):
     pytest.importorskip("trimesh")
-    monkeypatch.setitem(sys.modules, "ws_root", types.SimpleNamespace(
-        workspace_root=lambda: str(tmp_path)))
     path = ROOT / "create_demo_model.py"
     spec = importlib.util.spec_from_file_location("cad_demo_under_test", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 
-    assert module.create_demo_model(force=True) == 0
+    assert module.create_demo_model(ws=str(tmp_path), force=True,
+                                    gravity_m_s2=9.81) == 0
     produced = json.loads((tmp_path / "config" / "cad_manifest.json").read_text())
     ir_schema.validate(produced)
     assert produced["schema"] == ir_schema.IR_SCHEMA

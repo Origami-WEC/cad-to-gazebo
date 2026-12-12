@@ -66,8 +66,6 @@ if __package__ in (None, ""):
 from cad import cad_assembly as ca
 from cad import ir_schema
 
-DEFAULT_WS = None  # risolto pigramente da ws_root
-
 DEFAULT_JOINT_DYNAMICS = {
     "damping": 0.0,
     "friction": 0.0,
@@ -108,11 +106,11 @@ class SyncReport:
             print("[ATTENZIONE] {}".format(item))
 
 
-def _resolve_ws(ws: Optional[str] = None) -> str:
-    if ws:
-        return os.path.abspath(ws)
-    from ws_root import workspace_root
-    return workspace_root()
+def _require_ws(ws: Optional[str]) -> str:
+    """Workspace esplicito: questa libreria non scopre radici da sola."""
+    if not ws:
+        raise ValueError("ws (workspace del veicolo) e' obbligatorio")
+    return os.path.abspath(ws)
 
 
 def _load_json(path: str) -> Optional[dict]:
@@ -435,20 +433,46 @@ def validate_mooring_geometry(manifest: dict, mooring: dict, ws: str,
                     "; ".join(outside)))
 
 
-def derived_break_tension(manifest: dict, mooring: dict) -> float:
+def derived_break_tension(manifest: dict, mooring: dict,
+                          gravity_m_s2: float) -> float:
+    """k * massa totale * g. `g` arriva dal chiamante: costante fisica unica."""
+    if not gravity_m_s2 or gravity_m_s2 <= 0.0:
+        raise ValueError("gravity_m_s2 deve essere positivo")
     heur = mooring.get("heuristics") or {}
     factor = float(heur.get("break_tension_safety_factor",
                             DEFAULT_HEURISTICS["break_tension_safety_factor"]))
-    from simulation.app_config import STANDARD_GRAVITY_M_S2
-    return factor * total_mass_kg(manifest) * STANDARD_GRAVITY_M_S2
+    return factor * total_mass_kg(manifest) * float(gravity_m_s2)
+
+
+def _spawn_transform(pose: Sequence[float]):
+    """Posa spawn [x,y,z,roll,pitch,yaw] -> (origine, rotazione ZYX).
+
+    Geometria pura, nessuna fisica: la stessa convenzione di
+    `maritime/mooring/mooring_build.spawn_transform`, tenuta allineata da un
+    test di equivalenza su quel lato.
+    """
+    import numpy as np
+
+    arr = [float(v) for v in pose] + [0.0] * (6 - len(pose))
+    if len(arr) < 6:
+        raise ValueError("model_spawn_pose deve avere 3 o 6 valori")
+    roll, pitch, yaw = arr[3:6]
+    cr, sr = np.cos(roll), np.sin(roll)
+    cp, sp = np.cos(pitch), np.sin(pitch)
+    cy, sy = np.cos(yaw), np.sin(yaw)
+    rot = np.array([
+        [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
+        [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
+        [-sp, cp * sr, cp * cr],
+    ])
+    return np.array(arr[:3], dtype=float), rot
 
 
 def _mean_line_length(mooring: dict) -> float:
     import numpy as np
-    from mooring import mooring_build
 
     pose = mooring.get("model_spawn_pose") or [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    origin, rot = mooring_build.spawn_transform(pose)
+    origin, rot = _spawn_transform(pose)
     fairleads = {f.get("name"): f for f in mooring.get("fairleads") or []}
     lengths = []
     for line in mooring.get("lines") or []:
@@ -464,7 +488,7 @@ def _mean_line_length(mooring: dict) -> float:
 
 
 def update_mooring_derived(manifest: dict, mooring: dict, report: SyncReport,
-                           write: bool) -> None:
+                           write: bool, gravity_m_s2: float) -> None:
     heur = mooring.setdefault("heuristics", dict(DEFAULT_HEURISTICS))
     for key, value in DEFAULT_HEURISTICS.items():
         heur.setdefault(key, value)
@@ -475,7 +499,7 @@ def update_mooring_derived(manifest: dict, mooring: dict, report: SyncReport,
             "mooring: massa totale nulla nel manifest, salto derive ormeggio")
         return
 
-    derived = derived_break_tension(manifest, mooring)
+    derived = derived_break_tension(manifest, mooring, gravity_m_s2)
     current = float(mooring.get("break_tension_n") or 0.0)
     if write:
         if abs(current - derived) > 1e-6:
@@ -541,7 +565,8 @@ def sync_from_manifest(manifest: Optional[dict] = None,
                        write: bool = True,
                        write_mooring_derived: bool = False,
                        report: Optional[SyncReport] = None,
-                       allow_legacy: bool = False) -> SyncReport:
+                       allow_legacy: bool = False,
+                       gravity_m_s2: Optional[float] = None) -> SyncReport:
     """Allinea pipeline/hydro/mooring al CAD IR v1. Idempotente.
 
     ``manifest`` e' un documento IR (oppure ``None`` per leggerlo da
@@ -550,7 +575,7 @@ def sync_from_manifest(manifest: Optional[dict] = None,
     comando di migrazione, oppure migrato in memoria con
     ``allow_legacy=True``.
     """
-    ws = _resolve_ws(ws)
+    ws = _require_ws(ws)
     paths = _cfg_paths(ws)
     manifest = load_ir(
         path=paths["manifest"] if manifest is None else None,
@@ -574,9 +599,15 @@ def sync_from_manifest(manifest: Optional[dict] = None,
 
     mooring = _load_json(paths["mooring"])
     if mooring is not None:
+        if gravity_m_s2 is None:
+            raise ValueError(
+                "gravity_m_s2 e' obbligatorio quando il workspace ha un "
+                "config/mooring.json: le grandezze derivate dall'ormeggio "
+                "dipendono da g")
         validate_mooring_geometry(manifest, mooring, ws, report)
         update_mooring_derived(manifest, mooring, report,
-                               write=write_mooring_derived)
+                               write=write_mooring_derived,
+                               gravity_m_s2=gravity_m_s2)
         if write:
             _write_json(paths["mooring"], mooring)
 
@@ -589,8 +620,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     "CAD IR (cad-to-gazebo/cad-ir/1)")
     parser.add_argument("--manifest", default=None,
                         help="path a cad_manifest.json (default: config/)")
-    parser.add_argument("--ws", default=None,
-                        help="root del workspace (default: ws_root)")
+    parser.add_argument("--ws", default=os.getcwd(),
+                        help="root del workspace (default: cwd)")
+    parser.add_argument("--gravity", type=float, default=None,
+                        help="g [m/s^2] per le grandezze dell'ormeggio "
+                             "(obbligatorio se esiste config/mooring.json)")
     parser.add_argument("--write-mooring-derived", action="store_true",
                         help="riscrive break_tension_n dall'euristica di massa")
     parser.add_argument("--dry-run", action="store_true",
@@ -600,7 +634,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                              "rifiutarlo (il file su disco non viene toccato)")
     args = parser.parse_args(argv)
 
-    ws = _resolve_ws(args.ws)
+    ws = _require_ws(args.ws)
     manifest = None
     if args.manifest:
         manifest = load_ir(path=args.manifest,
@@ -610,6 +644,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ws=ws,
         write=not args.dry_run,
         write_mooring_derived=args.write_mooring_derived,
+        gravity_m_s2=args.gravity,
         allow_legacy=args.allow_legacy)
     report.log()
     return 0

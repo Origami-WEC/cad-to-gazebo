@@ -35,7 +35,6 @@ if __package__ in (None, ""):
     if _src not in sys.path:
         sys.path.insert(0, _src)
 
-from ws_root import workspace_root
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 EXPORTER = os.path.join(_HERE, "freecad_exporter.py")
@@ -137,8 +136,10 @@ def export_from_freecad(ws: str, freecadcmd: str, cad_file: str) -> bool:
     return res.returncode == 0
 
 
-def export_demo(ws: str, force: bool) -> bool:
-    cmd = [sys.executable, DEMO]
+def export_demo(ws: str, force: bool, gravity_m_s2: Optional[float] = None) -> bool:
+    cmd = [sys.executable, DEMO, "--ws", ws]
+    if gravity_m_s2 is not None:
+        cmd += ["--gravity", repr(float(gravity_m_s2))]
     if force:
         cmd.append("--force")
     return subprocess.run(cmd).returncode == 0
@@ -176,7 +177,8 @@ def validate_manifest(manifest_path: str) -> bool:
     return True
 
 
-def sync_configs(ws: str, write_mooring_derived: bool) -> bool:
+def sync_configs(ws: str, write_mooring_derived: bool,
+                 gravity_m_s2: Optional[float] = None) -> bool:
     """Allinea pipeline/hydro/mooring al manifest. False = errore, gia' loggato.
 
     Un'eccezione qui (es. modulo mancante) va riportata come errore leggibile,
@@ -186,7 +188,8 @@ def sync_configs(ws: str, write_mooring_derived: bool) -> bool:
         from cad import config_sync
 
         report = config_sync.sync_from_manifest(
-            ws=ws, write=True, write_mooring_derived=write_mooring_derived)
+            ws=ws, write=True, write_mooring_derived=write_mooring_derived,
+            gravity_m_s2=gravity_m_s2)
         report.log()
         return True
     except Exception as exc:  # noqa: BLE001 - riportato all'utente, non nascosto
@@ -194,10 +197,11 @@ def sync_configs(ws: str, write_mooring_derived: bool) -> bool:
         return False
 
 
-def export_manifest(ws: Optional[str] = None,
+def export_manifest(ws: str,
                     cad_file: Optional[str] = None,
                     force: bool = False,
-                    write_mooring_derived: bool = False) -> int:
+                    write_mooring_derived: bool = False,
+                    gravity_m_s2: Optional[float] = None) -> int:
     """Esporta il manifest dal FCStd (o demo se non c'e' alcun CAD).
 
     Regole (niente fallback silenziosi):
@@ -208,7 +212,9 @@ def export_manifest(ws: Optional[str] = None,
       * export riuscito solo se il manifest riporta l'hash del CAD: il exit
         code di freecadcmd non basta (Python eccezioni -> exit 0).
     """
-    ws = os.path.abspath(ws or workspace_root())
+    if not ws:
+        raise ValueError("ws (workspace del veicolo) e' obbligatorio")
+    ws = os.path.abspath(ws)
     manifest_path = os.path.join(ws, MANIFEST_REL)
     # Un'unica regola di scelta del CAD, condivisa con l'ingresso unico.
     from cad import cad_input
@@ -250,7 +256,7 @@ def export_manifest(ws: Optional[str] = None,
 
     if not os.path.isfile(manifest_path):
         _log("manifest assente: genero il modello demo")
-        if not export_demo(ws, force=force):
+        if not export_demo(ws, force=force, gravity_m_s2=gravity_m_s2):
             _log("creazione modello demo fallita")
             return 1
 
@@ -258,7 +264,8 @@ def export_manifest(ws: Optional[str] = None,
         _log("config non allineati: il manifest non supera il validatore IR")
         return 1
 
-    if not sync_configs(ws, write_mooring_derived=write_mooring_derived):
+    if not sync_configs(ws, write_mooring_derived=write_mooring_derived,
+                        gravity_m_s2=gravity_m_s2):
         return 1
     _log("configurazione allineata a {}".format(
         os.path.relpath(manifest_path, ws)))
@@ -268,8 +275,10 @@ def export_manifest(ws: Optional[str] = None,
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Rigenera i file di configurazione dal CAD (o demo)")
-    parser.add_argument("--ws", default=None,
-                        help="root del workspace (default: ws_root)")
+    parser.add_argument("--ws", default=os.getcwd(),
+                        help="root del workspace (default: cwd)")
+    parser.add_argument("--gravity", type=float, default=None,
+                        help="g [m/s^2] per le grandezze dell'ormeggio")
     parser.add_argument("--cad", default=None,
                         help="file .FCStd esplicito (default: MARITIME_CAD o cad/)")
     parser.add_argument("--force", action="store_true",
@@ -278,7 +287,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="riscrive mooring.break_tension_n dall'euristica")
     args = parser.parse_args(argv)
     return export_manifest(ws=args.ws, cad_file=args.cad, force=args.force,
-                           write_mooring_derived=args.write_mooring_derived)
+                           write_mooring_derived=args.write_mooring_derived,
+                           gravity_m_s2=args.gravity)
 
 
 if __name__ == "__main__":

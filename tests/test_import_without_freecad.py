@@ -17,8 +17,6 @@ import sys, types, builtins
 ROOT = r"{root}"
 pkg = types.ModuleType("cad"); pkg.__path__ = [ROOT]; pkg.__file__ = ROOT + "/__init__.py"
 sys.modules["cad"] = pkg
-ws = types.ModuleType("ws_root"); ws.workspace_root = lambda: ROOT
-sys.modules["ws_root"] = ws
 
 _real = builtins.__import__
 def _guard(name, *a, **k):

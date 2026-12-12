@@ -245,13 +245,14 @@ def test_derived_break_tension_formula():
     mooring = {}
     # default k=2.5, g=9.81, total mass 160 kg
     expected = 2.5 * 160.0 * 9.81
-    assert cs.derived_break_tension(_manifest(), mooring) == pytest.approx(expected)
+    assert cs.derived_break_tension(_manifest(), mooring, 9.81) == pytest.approx(expected)
 
 
 def test_update_mooring_derived_writes():
     report = cs.SyncReport()
     mooring = {}
-    cs.update_mooring_derived(_manifest(), mooring, report, write=True)
+    cs.update_mooring_derived(_manifest(), mooring, report, write=True,
+                              gravity_m_s2=9.81)
     assert mooring["break_tension_n"] == pytest.approx(2.5 * 160.0 * 9.81, rel=1e-3)
     assert any("break_tension_n" in u for u in report.updated)
 
@@ -259,7 +260,8 @@ def test_update_mooring_derived_writes():
 def test_update_mooring_derived_dry_run_warns_when_desynced():
     report = cs.SyncReport()
     mooring = {"break_tension_n": 1.0}  # far below the heuristic
-    cs.update_mooring_derived(_manifest(), mooring, report, write=False)
+    cs.update_mooring_derived(_manifest(), mooring, report, write=False,
+                              gravity_m_s2=9.81)
     assert any("desincronizzato" in w for w in report.warnings)
 
 
@@ -267,7 +269,7 @@ def test_update_mooring_derived_zero_mass_warns():
     report = cs.SyncReport()
     mooring = {}
     cs.update_mooring_derived({"bodies": [{"name": "h", "solids": []}]},
-                              mooring, report, write=True)
+                              mooring, report, write=True, gravity_m_s2=9.81)
     assert any("massa totale nulla" in w for w in report.warnings)
 
 
@@ -304,7 +306,8 @@ def _seed_ws(tmp_path):
 
 def test_sync_from_manifest_end_to_end(tmp_path):
     ws, manifest = _seed_ws(tmp_path)
-    report = cs.sync_from_manifest(manifest=manifest, ws=str(ws), write=True)
+    report = cs.sync_from_manifest(manifest=manifest, ws=str(ws), write=True,
+                              gravity_m_s2=9.81)
     pipeline = json.loads((ws / "config" / "pipeline.json").read_text())
     hydro = json.loads((ws / "config" / "hydrodynamics_params.json").read_text())
     assert pipeline["model"]["root_link"] == "hull"
@@ -315,11 +318,12 @@ def test_sync_from_manifest_end_to_end(tmp_path):
 
 def test_sync_from_manifest_is_idempotent(tmp_path):
     ws, manifest = _seed_ws(tmp_path)
-    cs.sync_from_manifest(manifest=manifest, ws=str(ws), write=True)
+    cs.sync_from_manifest(manifest=manifest, ws=str(ws), write=True,
+                              gravity_m_s2=9.81)
     first = (ws / "config" / "pipeline.json").read_text()
     report2 = cs.SyncReport()
     cs.sync_from_manifest(manifest=manifest, ws=str(ws), write=True,
-                          report=report2)
+                          report=report2, gravity_m_s2=9.81)
     second = (ws / "config" / "pipeline.json").read_text()
     assert first == second
     assert "pipeline.model.joints" in report2.preserved
@@ -329,4 +333,4 @@ def test_sync_from_manifest_missing_manifest_raises(tmp_path):
     ws = tmp_path / "empty"
     (ws / "config").mkdir(parents=True)
     with pytest.raises(FileNotFoundError):
-        cs.sync_from_manifest(ws=str(ws))
+        cs.sync_from_manifest(ws=str(ws), gravity_m_s2=9.81)
